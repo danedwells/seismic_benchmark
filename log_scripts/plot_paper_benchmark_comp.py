@@ -52,6 +52,8 @@ results = {
     'rerun':   load('rerun', OUT / f'{DATASET}_rerun.csv'),
 }
 #%% Dummy events for styling the figure before any results exist (benchmark only).  Comment out the next line to turn off.
+# we don't have final results yet
+
 DUMMY = True
 if DUMMY and DATASET == 'benchmark':
     rng = np.random.default_rng(0)
@@ -106,16 +108,12 @@ IN_H, IN_GAP = 2.6, 0.3                          # inset map height above (b)+(c
 HIST_H = map_h - IN_H - IN_GAP                   # histogram columns are compressed to leave room for the inset
 fig_w = MARGIN_L + map_w + 2 * (GAP + HIST_W) + MARGIN_R
 fig_h = MARGIN_B + map_h + MARGIN_T
+
+# rectangle function
 def rect(x, w):                                  # inches -> figure fractions, spanning the map's vertical range
     return [x / fig_w, MARGIN_B / fig_h, w / fig_w, map_h / fig_h]
-fig = plt.figure(figsize=(fig_w, fig_h))
 
-INSET_BOUNDS = (-127.5, -123.5, 39.5, 41.5)      # lon_min, lon_max, lat_min, lat_max of the MTJ zoom (before aspect fit)
-LARGE_ERR_KM = 100                               # vertical line in (b)
-def in_mtj(r):                                   # events whose ANSS location is inside the MTJ zoom box
-    return ((r.usgs_lon.astype(float).between(*INSET_BOUNDS[:2])) & (r.usgs_lat.astype(float).between(*INSET_BOUNDS[2:])))
-mtj = {w: r[in_mtj(r)] for w, r in results.items()}
-
+# Make histograms stacked
 def stacked_hists(x, values, mtj_values, bins, fmt, xlabel, tag):
     """One histogram per run, stacked, shared x-axis: run name, then its median (number only) directly below.
     Filled bars: all events.  Outline + dotted median + second number: the MTJ subset.  Both are fractions of their own total."""
@@ -155,12 +153,23 @@ def stacked_hists(x, values, mtj_values, bins, fmt, xlabel, tag):
     axes[0].text(-0.2, 0.87, tag, transform=axes[0].transAxes, ha='left', va='bottom', fontsize=13, fontweight='bold')
     return axes
 
+# initiate the figure
+fig = plt.figure(figsize=(fig_w, fig_h))
+
+INSET_BOUNDS = (-127.5, -123.5, 39.5, 41.5)      # lon_min, lon_max, lat_min, lat_max of the MTJ zoom (before aspect fit)
+LARGE_ERR_KM = 100                               # vertical line in (b)
+def in_mtj(r):                                   # events whose ANSS location is inside the MTJ zoom box
+    return ((r.usgs_lon.astype(float).between(*INSET_BOUNDS[:2])) & (r.usgs_lat.astype(float).between(*INSET_BOUNDS[2:])))
+
+mtj = {w: r[in_mtj(r)] for w, r in results.items()}
+
 # -- (b) location error --
 LOC_BINS = np.logspace(-1, 3, 20)
 x_b = MARGIN_L + map_w + GAP
 axes_b = stacked_hists(x_b, {w: r.loc_err_km.astype(float).values for w, r in results.items()},
                        {w: r.loc_err_km.astype(float).values for w, r in mtj.items()}, LOC_BINS,
                        lambda m: f'{m:.1f} km', 'Location error (km)', '(c)')
+
 for ax in axes_b:
     ax.axvline(LARGE_ERR_KM, color='k', ls='-', lw=0.9, alpha=0.6)
 axes_b[0].annotate('large error', xy=(LARGE_ERR_KM, 0.96), xycoords=('data', 'axes fraction'), xytext=(3, 0),

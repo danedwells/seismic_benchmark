@@ -49,15 +49,24 @@ USGS_CACHE = Path(__file__).resolve().parent / 'output' / f'usgs_cache_{SEQUENCE
 all_logs = {}
 for which, folder in LOG_RUNS.items():
     run_dir = ROOT / 'log_files' / f'{SEQUENCE}-selected' / f'{SEQUENCE}_{folder}'
-    run_dir = run_dir / 'epic' if (run_dir / 'epic').is_dir() else run_dir    # some runs still have the nested folder
+    #run_dir = run_dir / 'epic' if (run_dir / 'epic').is_dir() else run_dir    # some runs still have the nested folder
+    
+    # If not found
     if not run_dir.is_dir():
         raise FileNotFoundError(f'No logs for {SEQUENCE}: {run_dir} does not exist')
+
+    # Read the log
     all_logs[which] = {p.stem: parsing_tools.read_ei(p) for p in sorted(run_dir.glob('*.log'))}
     logs = all_logs[which]
     print(f'{which}: {len(logs)} logs; {sum((d.nS >= N_TRIGS).any() for d in logs.values())} reach nS >= {N_TRIGS}; {sum((d.Ast == 1).any() for d in logs.values())} contain an alerted event')
 
+# ----------------------------------------------------------------------
 #%% USGS solutions (cached)
+# ----------------------------------------------------------------------
+# We need the USGS events. This downloads and saves, and/or reads from disk.
+
 def fetch_usgs(anss_id):
+    # Get usgs events
     try:
         g = get_usgs_event(anss_id)
         lon, lat, dep = g['geometry']['coordinates']
@@ -68,7 +77,11 @@ def fetch_usgs(anss_id):
 
 usgs = pd.read_csv(USGS_CACHE, parse_dates=['time']) if USGS_CACHE.exists() else pd.DataFrame(
     columns=['anss_id', 'lat', 'lon', 'mag', 'time'])
+
+# Check for missing events
 todo = sorted({i for logs in all_logs.values() for i, d in logs.items() if (d.nS >= N_TRIGS).any()} - set(usgs.anss_id))
+
+# If events are missing, download them and save.
 if todo:
     with ThreadPoolExecutor(8) as ex:
         new = [r for r in ex.map(fetch_usgs, todo) if r]
@@ -76,26 +89,50 @@ if todo:
     usgs.to_csv(USGS_CACHE, index=False)
 usgs = usgs.set_index('anss_id')
 
+# ----------------------------------------------------------------------
 #%% Errors of every version with nS >= N_TRIGS (one row per event and version, like run_station_masking.py)
+# ----------------------------------------------------------------------
 all_versions = {}
+
+# TODO - cadn this be done without a double nested loop?
+# Iterate over the runs (EPIC, bEPIC, bEPIC with masking)
 for which, logs in all_logs.items():
+
     rows = []
+    # iterate over events
     for anss_id, log in logs.items():
         if log.empty or anss_id not in usgs.index:
             continue
+
+        # locate the USGS event
         usgs_event = usgs.loc[anss_id]
+
+        # Magnitude check
         if MIN_USGS_MAG is not None and not usgs_event.mag >= MIN_USGS_MAG:
             continue
-        # Several events can be in one log; take the EPIC event that matches USGS, then all its versions with enough stations
+
+        # Several events can be in one log; 
+        # take the EPIC event that matches USGS, 
+        # then all its versions with enough stations
         eventid = parsing_tools.match_event(log, usgs_event.time, usgs_event.lat, usgs_event.lon, max_dt_s=MAX_ORIGIN_DIFF_S)
         if eventid is None:
             continue
         event_versions = log[(log.eventid == eventid) & (log.nS >= N_TRIGS)]
         for _, v in event_versions.iterrows():
-            rows.append(dict(anss_id=anss_id, ver=v.ver, nS=v.nS, epic_alerted=int(v.Ast == 1), usgs_mag=usgs_event.mag,
+            # Get these attributes
+            rows.append(dict(anss_id=anss_id, 
+                             ver=v.ver, 
+                             nS=v.nS, 
+                             epic_alerted=int(v.Ast == 1), 
+                             usgs_mag=usgs_event.mag,
                              loc_err_km=gps2dist_azimuth(usgs_event.lat, usgs_event.lon, v.lat, v.lon)[0] / 1e3,
-                             mag=v.mag, mag_err=v.mag - usgs_event.mag, lat=v.lat, lon=v.lon,
-                             usgs_lat=usgs_event.lat, usgs_lon=usgs_event.lon))
+                             mag=v.mag, 
+                             mag_err=v.mag - usgs_event.mag, 
+                             lat=v.lat, 
+                             lon=v.lon,
+                             usgs_lat=usgs_event.lat, 
+                             usgs_lon=usgs_event.lon))
+            
     all_versions[which] = pd.DataFrame(rows)
     print(f'{which}: {all_versions[which].anss_id.nunique()} events, {len(all_versions[which])} versions with nS >= {N_TRIGS}'
           + (f' and USGS M >= {MIN_USGS_MAG}' if MIN_USGS_MAG is not None else ''))
@@ -104,6 +141,7 @@ for which, logs in all_logs.items():
 pd.concat([v.assign(run=w) for w, v in all_versions.items()]).to_csv(
     Path(__file__).resolve().parent / 'output' / f'log_results_{SEQUENCE}_nS{N_TRIGS}.csv', index=False)
 
+# GEt the RERUN of station masking from bEPIC w/sigma and ETAS prior
 # bEPIC re-run: every version too (run_station_masking.py)
 rerun_csv = Path(__file__).resolve().parent / 'output' / f'{SEQUENCE}_station_masking.csv'
 if rerun_csv.exists():
@@ -143,6 +181,7 @@ HIST_W, GAP = 2.5, 0.6                           # width of each histogram colum
 MARGIN_L, MARGIN_R, MARGIN_B, MARGIN_T = 0.9, 0.2, 1.0, 0.4
 
 # -- Map extent from every plotted point (EPIC and USGS locations), then padded to the map box's aspect --
+
 lats = pd.concat([r[c] for r in results.values() for c in ('lat', 'usgs_lat')])
 lons = pd.concat([r[c] for r in results.values() for c in ('lon', 'usgs_lon')])
 lo, hi = (100 - MAP_PCT) / 2, 100 - (100 - MAP_PCT) / 2
@@ -160,12 +199,16 @@ else:
 
 fig_w = MARGIN_L + map_w + 2 * (GAP + HIST_W) + MARGIN_R
 fig_h = MARGIN_B + map_h + MARGIN_T
+
+# make a rectangle
 def rect(x, w):                                  # inches -> figure fractions, spanning the map's vertical range
     return [x / fig_w, MARGIN_B / fig_h, w / fig_w, map_h / fig_h]
-fig = plt.figure(figsize=(fig_w, fig_h))
 
 def stacked_hists(x, values, bins, fmt, xlabel, tag, log=False):
-    """One histogram per run, stacked, shared x-axis: run name, then its median (number only) directly below."""
+    """
+    One histogram per run, stacked, shared x-axis: run name, then its median (number only) directly below.
+    This is a claude function
+    """
     left, bottom, width, height = rect(x, HIST_W)
     each = height / len(RUNS)
     axes = []
@@ -191,6 +234,10 @@ def stacked_hists(x, values, bins, fmt, xlabel, tag, log=False):
         a.set_ylim(0, 2.0 * ymax)   # headroom: bars top out at half height so the name/median labels sit clear above them
     axes[0].text(-0.2, 0.87, tag, transform=axes[0].transAxes, ha='left', va='bottom', fontsize=13, fontweight='bold')
     return axes
+
+
+# initate the figure
+fig = plt.figure(figsize=(fig_w, fig_h))
 
 # -- (b) location error --
 x_b = MARGIN_L + map_w + GAP
@@ -223,20 +270,27 @@ for which, color in RUNS.items():
     m = results[which]
     ax_map.scatter(m.lon, m.lat, color=color, s=30 * SIZE_SCALE[which], alpha=0.5,
                    edgecolors='white', linewidths=0.4, transform=proj, zorder=5, label=LABELS[which])
+    
 # Mainshock: each run's location as a large star in the run's color, drawn above everything else.
 # Runs often land on the same spot, so the stars shrink in draw order and nest instead of hiding each other.
 for i, (which, color) in enumerate(RUNS.items()):
     ms = results[which][results[which].anss_id == MAINSHOCK_ID]
     ax_map.scatter(ms.lon, ms.lat, color=color, s=300 + 150 * (len(RUNS) - 1 - i), edgecolors='black', linewidths=1.0,
                    marker='*', transform=proj, zorder=8 + i)
+
+# we need points for usgs
+# We could just plot the usgs points raw, but not every run locates every event
+# this only compares events that were located.
 usgs_pts = pd.concat([r[['anss_id', 'usgs_lat', 'usgs_lon']] for r in results.values()]).drop_duplicates('anss_id')
 ax_map.scatter(usgs_pts.usgs_lon, usgs_pts.usgs_lat, marker='x', c='black', s=35, linewidths=1.1,
                transform=proj, zorder=6, alpha=0.5, label='ANSS locations')
-# True (USGS) mainshock location: yellow star on top of the run stars, with a legend entry
-if MAINSHOCK_ID in usgs.index:
-    ax_map.scatter(usgs.loc[MAINSHOCK_ID, 'lon'], usgs.loc[MAINSHOCK_ID, 'lat'], marker='*', c='yellow', s=400,
-                   edgecolors='black', linewidths=0.8, transform=proj, zorder=20, label='ANSS mainshock')
 
+# True (USGS) mainshock location: yellow star on top of the run stars, with a legend entry
+#if MAINSHOCK_ID in usgs.index:
+ax_map.scatter(usgs.loc[MAINSHOCK_ID, 'lon'], usgs.loc[MAINSHOCK_ID, 'lat'], marker='*', c='yellow', s=400,
+               edgecolors='black', linewidths=0.8, transform=proj, zorder=20, label='ANSS mainshock')
+
+# Formatting
 ax_map.set_xticks(np.linspace(extent[0], extent[1], 5), crs=proj)
 ax_map.set_yticks(np.linspace(extent[2], extent[3], 5), crs=proj)
 ax_map.xaxis.set_major_formatter(LongitudeFormatter(number_format='.2f'))
