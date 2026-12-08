@@ -43,13 +43,13 @@ from benchmark.metrics import _haversine_km
 from bEPIC import EPIC_locate_prelim
 from benchmark import parsing_tools
 
-SEQUENCE = 'Ridgecrest'      # 'California' | 'Ridgecrest' | 'MTJ' | 'Testsuite'
+SEQUENCE = 'California_Benchmark'      # 'California_Benchmark' | 'Ridgecrest' | 'MTJ' | 'Testsuite'
 
 SCENARIOS = {
-    'California': dict(ready=False, sigma_s=0.35),    # logs not available yet
-    'Ridgecrest': dict(ready=True, case='Ridgecrest',  sigma_s=0.22, channels='Ridgecrest_channels.dat'),
-    'MTJ':        dict(ready=True, case='MTJ_2024_M7', sigma_s=0.22, channels='MTJ_channels.dat'),
-    'Testsuite':  dict(ready=False, sigma_s=None),     # logs not available yet; sigma_s to be decided
+    'California_Benchmark': dict(ready=True, case='California_Benchmark', sigma_s=0.35), 
+    'Ridgecrest': dict(ready=True, case='Ridgecrest',  sigma_s=0.22),
+    'MTJ':        dict(ready=True, case='MTJ_2024_M7', sigma_s=0.22),
+    'Testsuite':  dict(ready=False, sigma_s=0.35),     # logs not available yet; sigma_s to be decided
 }
 SC = SCENARIOS[SEQUENCE]
 if not SC['ready']:
@@ -76,15 +76,25 @@ CS_DATA = ROOT / 'data' / 'california' / 'case_studies' / CASE
 OUT = Path(__file__).resolve().parent / 'output'
 LOG_DIR = ROOT / 'log_files' / f'{SEQUENCE}-selected' / f'{SEQUENCE}_sigma_and_prior' / 'epic'   # always the sigma_and_prior (ETAS) logs
 
-#%% Station inventory for the activity mask: one row per net.sta from the collaborators' channels file
-COLS = 'network station location channel latitude longitude elevation samplerate gain units'.split()
-INVENTORY = (pd.read_csv(ROOT / 'data' / 'channel_availability' / SC['channels'], sep=r'\s+', comment='#', names=COLS, dtype=str, keep_default_na=False)
-             .drop_duplicates(['network', 'station'])[['station', 'network', 'longitude', 'latitude']]
-             .astype({'longitude': float, 'latitude': float}).reset_index(drop=True))
-print(f'{len(INVENTORY)} stations in the mask inventory')
+#%% Station inventory for the activity mask
+# MASK_FILE: one station list for every event (all_stations_available.dat, from make_unified_channel_availability.py).
+# None: the stations available for each event (CA_benchmark_<anss_id>.dat; case studies: one file per sequence).
+MASK_FILE = 'all_stations_available.dat'
+CH_DIR = ROOT / 'data' / 'channel_availability'
+
+def load_inventory(anss_id):
+    """One row per net.sta from the channels file used for this event."""
+    name = MASK_FILE or (f'CA_benchmark_{anss_id}.dat' if SEQUENCE == 'California_Benchmark' else f'{SEQUENCE}_channels.dat')
+    rows = [l.split() for l in (CH_DIR / name).read_text().splitlines() if l and not l.startswith('#')]
+    # the location code can be blank, so latitude / longitude are counted from the end of the line
+    return (pd.DataFrame([(f[1], f[0], float(f[-5]), float(f[-6])) for f in rows],
+                         columns=['station', 'network', 'longitude', 'latitude'])
+            .drop_duplicates(['network', 'station']).reset_index(drop=True))
 
 #%% Logs and USGS solutions (cached)
-logs = {p.stem: parsing_tools.read_ei(p) for p in sorted(LOG_DIR.glob('*.log'))}
+# this is basically the same as in paper_figure_log_error_histogram_map.py, but calls different evids
+LOG_PREFIX = 'CA_benchmark_' if SEQUENCE == 'California_Benchmark' else ''   # California log files are CA_benchmark_<anss_id>.log
+logs = {p.stem.removeprefix(LOG_PREFIX): parsing_tools.read_ei(p) for p in sorted(LOG_DIR.glob('*.log'))}
 print(f'{len(logs)} logs; {sum(not d.empty for d in logs.values())} contain an EPIC event')
 
 def fetch_usgs(anss_id):
@@ -116,18 +126,32 @@ def read_le(path):
             rows.append((int(f[0]), int(f[1]), float(f[3]), float(f[4])))
     return pd.DataFrame(rows, columns=['eventid', 'ver', 'lat0', 'lon0'])
 
-def locate(event, g, prior):
+def locate(event, g, prior, inventory):
     """One bEPIC step: triggers g (a DataFrame) -> (lat, lon).  Re-centres `event` on the result."""
     event.time = g.t.min()
     event.trigs = [EPIC_locate_prelim.TriggerManager(lon=r.lon, lat=r.lat, trigger_time=r.t, sta=r.sta, net=r.net,
                                                      chan=r.chan) for r in g.itertuples()]
-    params = make_epic_params(prior, True, dict(
-        grid_size=GRID_SIZE, grid_km=GRID_KM, max_trigs=MAX_TRIGS, migrate_grid=True,
-        migrate_grid_min_stations=MIGRATE_MIN_STATIONS, min_stations_grid_search=MIN_STATIONS_GRID_SEARCH,
-        activity_threshold=ACTIVITY_THRESHOLD, resample_distant_events=False, sigma_s=SIGMA_S,
-        edt_sigma_s=EDT_SIGMA_S, dtt_weight=0.0, search_depths=SEARCH_DEPTHS), station_inventory=INVENTORY)
+    # Consruct parametesr for relocation
+    params = make_epic_params(prior, 
+                              True, 
+                              dict(grid_size=GRID_SIZE, 
+                                   grid_km=GRID_KM, 
+                                   max_trigs=MAX_TRIGS, 
+                                   migrate_grid=True,
+                                   migrate_grid_min_stations=MIGRATE_MIN_STATIONS, 
+                                   min_stations_grid_search=MIN_STATIONS_GRID_SEARCH,
+                                   activity_threshold=ACTIVITY_THRESHOLD, 
+                                   resample_distant_events=False, 
+                                   sigma_s=SIGMA_S,
+                                   edt_sigma_s=EDT_SIGMA_S, 
+                                   dtt_weight=0.0, 
+                                   search_depths=SEARCH_DEPTHS), 
+                              station_inventory=inventory)
+
+    # Run location
     with contextlib.redirect_stdout(io.StringIO()):
         t, _ = EPIC_locate_prelim.E2Location_locate(params, event)
+
     return t.posterior_lat, t.posterior_lon
 
 def pd_magnitude(tv, lat, lon):
@@ -142,16 +166,27 @@ def pd_magnitude(tv, lat, lon):
 
 #%% ETAS prior: case-study inversion, fed every catalog event before the trigger time
 config.ETAS_INVERSION_CONFIG['bw_sq'] = 4
-inv  = CS_DATA / 'etas_inversion' / f'parameters_{config.etas_output_id(CASE)}.json'
-hist = CS_DATA / 'etas_inversion' / 'input' / f'catalog_{config.etas_catalog_tag(CASE)}.csv'
+if SEQUENCE == 'California_Benchmark':      # benchmark inversion lives in data/california/etas_inversion, context 'benchmark'
+    ETAS_DIR, CTX = ROOT / 'data' / 'california' / 'etas_inversion', 'benchmark'
+else:                                       # case-study inversion
+    ETAS_DIR, CTX = CS_DATA / 'etas_inversion', CASE
+inv  = ETAS_DIR / f'parameters_{config.etas_output_id(CTX)}.json'
+hist = ETAS_DIR / 'input' / f'catalog_{config.etas_catalog_tag(CTX)}.csv'
 benchmark_runner.repair_inversion_json_paths(str(inv))
+hist_df = pd.read_csv(hist, index_col=0, dtype={'url': str, 'alert': str})
+hist_df['time'] = pd.to_datetime(hist_df['time'], format='ISO8601', utc=True).dt.tz_convert(None)
 updater = EtasPriorUpdater.from_inversion_json(
-    json_path=str(inv), catalog_df=pd.read_csv(hist, index_col=0, parse_dates=['time'], dtype={'url': str, 'alert': str}),
-    **config.ETAS_UPDATER_CONFIG, spatial_factor=None)
-cat = download_case_study_catalog(config.CASE_STUDIES[CASE], cache_dir=str(CS_DATA), REDOWNLOAD=False)
-cs = (cat[['id', 'time', 'latitude', 'longitude', 'mag']].rename(columns={'mag': 'magnitude'})
-      .assign(time=lambda d: pd.to_datetime(d['time']).dt.tz_localize(None))
-      .query(f"magnitude >= {config.ETAS_INVERSION_CONFIG['m_ref']}").sort_values('time'))
+    json_path=str(inv), catalog_df=hist_df, **config.ETAS_UPDATER_CONFIG, spatial_factor=None)
+if SEQUENCE == 'California_Benchmark':      # events fed to ETAS as time passes: the benchmark's ANSS reference catalog
+    ref = benchmark_runner.load_reference_catalog(ROOT / 'data' / 'california' / 'reference' / 'bEPIC_testing_catalog.txt')
+    cs = (ref.rename(columns={'anss_id': 'id', 'usgs_time': 'time', 'usgs_lat': 'latitude', 'usgs_lon': 'longitude', 'usgs_mag': 'magnitude'})
+          [['id', 'time', 'latitude', 'longitude', 'magnitude']]
+          .query(f"magnitude >= {config.ETAS_INVERSION_CONFIG['m_ref']}").sort_values('time'))
+else:
+    cat = download_case_study_catalog(config.CASE_STUDIES[CASE], cache_dir=str(CS_DATA), REDOWNLOAD=False)
+    cs = (cat[['id', 'time', 'latitude', 'longitude', 'mag']].rename(columns={'mag': 'magnitude'})
+          .assign(time=lambda d: pd.to_datetime(d['time']).dt.tz_localize(None))
+          .query(f"magnitude >= {config.ETAS_INVERSION_CONFIG['m_ref']}").sort_values('time'))
 added = set()
 
 def etas_prior(t, anss_id):
@@ -173,7 +208,7 @@ for anss_id, ei in logs.items():
     eventid = parsing_tools.match_event(ei, u.time, u.lat, u.lon, max_dt_s=MAX_ORIGIN_DIFF_S)
     if eventid is None:
         continue
-    path = LOG_DIR / f'{anss_id}.log'
+    path = LOG_DIR / f'{LOG_PREFIX}{anss_id}.log'
     trig = parsing_tools.read_eit(path)
     for c in ('eventid', 'ver', 'order', 'lat', 'lon', 'log_pd', 'updm', 'buftime'):
         trig[c] = pd.to_numeric(trig[c], errors='coerce')
@@ -189,12 +224,13 @@ print(f'{len(jobs)} events to re-run')
 rows = []
 for t0, anss_id, eventid, u, trig, start, ei in sorted(jobs, key=lambda j: j[0]):
     prior = etas_prior(t0, anss_id)
+    inventory = load_inventory(anss_id)
     event = EPIC_locate_prelim.Event(lat=start.lat0, lon=start.lon0, time=t0, misfit_rms=0, misfit_ave=0,
                                      eventid=str(eventid), version=0)       # grid starts at EPIC's own starting point
     alerted = False
     for ver, tv in trig.groupby('ver'):                                     # versions in order; the grid migrates between them
         g = tv.sort_values('order').reset_index(drop=True)
-        lat, lon = locate(event, g, prior)
+        lat, lon = locate(event, g, prior, inventory)
         n_sta = g[['net', 'sta']].drop_duplicates().shape[0]
         alert = (not alerted) and n_sta >= ALERT_MIN_STATIONS               # first version with enough stations
         alerted |= alert
