@@ -56,8 +56,8 @@ if not SC['ready']:
     raise NotImplementedError(f'{SEQUENCE}: no EPIC logs yet (placeholder)')
 
 # -- bEPIC settings --
-GRID_SIZE, GRID_KM = 25, 50          # 2 km spacing, (2*13+1)^2 nodes, 52 x 52 km box
-SIGMA_S, EDT_SIGMA_S = SC['sigma_s'], 0.02
+GRID_SIZE, GRID_KM = 13,26          # 2 km spacing, (2*13+1)^2 nodes, 52 x 52 km box
+SIGMA_S, EDT_SIGMA_S = 0.35, 0.02 #SC['sigma_s'], 0.02
 MIN_STATIONS_GRID_SEARCH = 3         # EPIC: below 3 stations no grid search (station / 2:1 point)
 MIGRATE_MIN_STATIONS = 1             # re-centre the grid after every station
 MAX_TRIGS = 10                       # locator trigger cap; high so late versions with 2 triggers/station are not truncated
@@ -79,7 +79,7 @@ LOG_DIR = ROOT / 'log_files' / f'{SEQUENCE}-selected' / f'{SEQUENCE}_sigma_and_p
 #%% Station inventory for the activity mask
 # MASK_FILE: one station list for every event (all_stations_available.dat, from make_unified_channel_availability.py).
 # None: the stations available for each event (CA_benchmark_<anss_id>.dat; case studies: one file per sequence).
-MASK_FILE = 'all_stations_available.dat'
+MASK_FILE = None #'all_stations_available.dat'
 CH_DIR = ROOT / 'data' / 'channel_availability'
 
 def load_inventory(anss_id):

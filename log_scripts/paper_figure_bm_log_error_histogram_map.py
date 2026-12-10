@@ -38,7 +38,7 @@ RUNS = {'epic': 'gray', 'control': 'blue', 'rerun': 'red'}          # plotted, i
 LABELS = {'epic': 'EPIC', 'control': 'Control', 'rerun': 'ETAS'}   # names shown on the paper figure
 LOG_RUNS = {'epic': {'California_Benchmark': 'EPIC', 'Testsuite': 'EPIC'}[SEQUENCE], 'control': 'control', 'sigma_only': 'sigma_only', 'sigma_and_prior': 'sigma_and_prior'}   # run -> log folder suffix
 
-N_TRIGS = 4
+N_TRIGS = 6
 MAX_ORIGIN_DIFF_S = 30          # match log event to USGS origin time within this
 MIN_USGS_MAG = 3.5            # only compare events with USGS magnitude >= this (None = all)
 ALERTS_ONLY = True              # plot the first version with nS >= N_TRIGS that EPIC alerted on (False: first version, alerted or not)
@@ -169,7 +169,8 @@ proj = ccrs.PlateCarree()
 SIZE_SCALE = dict(zip(RUNS, (1.6, 1.3, 1.1)))   # decreasing with draw order so overlapping dots read as concentric
 BUF = 0.1                                        # degrees added around the plotted locations
 MAP_W, MAP_H_MIN, MAP_H_MAX = 9.0, 5.0, 9.0      # map panel (inches): width, and the limits of its height
-HIST_W, GAP = 2.5, 0.5                           # width of each histogram column; gap before each column
+HIST_W, GAP = 2.5, 0.1875                           # width of each histogram column; gap before the first column
+GAP_BC = 0.1875                                  # gap between the (c) and (d) histogram columns
 MARGIN_L, MARGIN_R, MARGIN_B, MARGIN_T = 0.9, 0.1, 0.95, 0.15
 
 # -- Map extent: fixed to all of California (CA_EXTENT), not the plotted points, so the MTJ inset sits inside it --
@@ -187,7 +188,7 @@ else:
 
 IN_H, IN_GAP = 2.6, 0.3                          # inset map height above (b)+(c), and the gap between it and the histograms
 HIST_H = map_h - IN_H - IN_GAP                   # histogram columns are compressed to leave room for the inset
-fig_w = MARGIN_L + map_w + 2 * (GAP + HIST_W) + MARGIN_R
+fig_w = MARGIN_L + map_w + GAP + 2 * HIST_W + GAP_BC + MARGIN_R
 fig_h = MARGIN_B + map_h + MARGIN_T
 
 # rectangle function
@@ -208,20 +209,20 @@ def stacked_hists(x, values, mtj_values, bins, fmt, xlabel):
         if len(stats):
             ax.hist(stats, bins=bins, rwidth=0.9, color=color, alpha=0.7, weights=np.full(len(stats), 1 / len(stats)))
             med = np.median(stats)
-            ax.axvline(med, ymax=0.55, color=color, ls='--', lw=1.5)      # stops above the bars, below the labels
-            ax.annotate(fmt(med), xy=(0.03, 0.96), xytext=(0, -17), xycoords='axes fraction', textcoords='offset points',
+            ax.axvline(med, ymax=0.75, color=color, ls='--', lw=1.5)      # stops above the bars, below the labels
+            ax.annotate(fmt(med), xy=(0.03, 0.82), xytext=(0, -17), xycoords='axes fraction', textcoords='offset points',
                         ha='left', va='top', fontsize=11, color=color, fontweight='bold')
             sub = mtj_values[which]
             if len(sub):
                 ax.hist(sub, bins=bins, histtype='step', color=color, lw=1.6, weights=np.full(len(sub), 1 / len(sub)))
                 msub = np.median(sub)
-                ax.axvline(msub, ymax=0.55, color=color, ls=':', lw=1.8)
-                ax.annotate('MTJ ' + fmt(msub), xy=(0.03, 0.96), xytext=(0, -31), xycoords='axes fraction',
+                ax.axvline(msub, ymax=0.75, color=color, ls=':', lw=1.8)
+                ax.annotate('MTJ ' + fmt(msub), xy=(0.03, 0.82), xytext=(0, -31), xycoords='axes fraction',
                             textcoords='offset points', ha='left', va='top', fontsize=9, color=color, fontweight='bold')
         else:
             ax.text(0.5, 0.25, 'results pending', transform=ax.transAxes, ha='center', va='center',
                     fontsize=11, color=color, alpha=0.6, style='italic')
-        ax.annotate(LABELS[which], xy=(0.03, 0.96), xycoords='axes fraction', ha='left', va='top',
+        ax.annotate(LABELS[which], xy=(0.03, 0.82), xycoords='axes fraction', ha='left', va='top',
                     fontsize=13, color=color, fontweight='bold')
         ax.set_yticks([])
         ax.spines[['top', 'right', 'left']].set_visible(False)
@@ -230,13 +231,13 @@ def stacked_hists(x, values, mtj_values, bins, fmt, xlabel):
     axes[-1].set_xlabel(xlabel)
     ymax = max(a.get_ylim()[1] for a in axes)
     for a in axes:
-        a.set_ylim(0, 1.65 * ymax)   # headroom: bars top out just below the name/median labels
+        a.set_ylim(0, 1.4 * ymax)   # headroom: tallest bar reaches ~70% of the panel
     return axes
 
 # initiate the figure
 fig = plt.figure(figsize=(fig_w, fig_h))
 
-INSET_BOUNDS = (-126.0, -123.5, 39.5, 41.5)      # lon_min, lon_max, lat_min, lat_max of the MTJ zoom (before aspect fit)
+INSET_BOUNDS = (-126.0, -123.5, 39.69, 41.21)      # lon_min, lon_max, lat_min, lat_max of the MTJ zoom (before aspect fit)
 LARGE_ERR_KM = 100                               # vertical line in (b)
 def in_mtj(r):                                   # events whose ANSS location is inside the MTJ zoom box
     return ((r.usgs_lon.astype(float).between(*INSET_BOUNDS[:2])) & (r.usgs_lat.astype(float).between(*INSET_BOUNDS[2:])))
@@ -249,13 +250,15 @@ x_b = MARGIN_L + map_w + GAP
 axes_b = stacked_hists(x_b, {w: r.loc_err_km.astype(float).values for w, r in results.items()},
                        {w: r.loc_err_km.astype(float).values for w, r in mtj.items()}, LOC_BINS,
                        lambda m: f'{m:.1f} km', 'Location error (km)')
-axes_b[0].text(-0.15, 0.87, '(c)', transform=axes_b[0].transAxes, ha='left', va='bottom', fontsize=13, fontweight='bold')
+axes_b[0].text(0, 0.87, '(c)', transform=axes_b[0].transAxes, ha='left', va='bottom', fontsize=13, fontweight='bold')
 
 for ax in axes_b:
     ax.axvline(LARGE_ERR_KM, color='k', ls='-', lw=0.9, alpha=0.6)
 axes_b[0].annotate('large error', xy=(LARGE_ERR_KM, 0.96), xycoords=('data', 'axes fraction'), xytext=(3, 0),
                    textcoords='offset points', ha='left', va='top', fontsize=9, alpha=0.8, rotation=90)
 axes_b[-1].set_xscale('log')
+axes_b[-1].set_xlim(0.015, 300)                  # empty room on the left for the labels
+axes_b[-1].set_xticks([0.1, 1, 10, 100])
 axes_b[-1].xaxis.set_major_formatter(FuncFormatter(lambda x, _: f'{x:g}'))
 
 # -- (c) magnitude error (shared bins) --
@@ -263,9 +266,9 @@ mag_vals = {w: r.mag_err.astype(float).dropna().values for w, r in results.items
 mag_mtj = {w: r.mag_err.astype(float).dropna().values for w, r in mtj.items()}
 mag_all = np.concatenate(list(mag_vals.values()))
 mag_bins = np.linspace(mag_all.min(), mag_all.max(), len(LOC_BINS)) if len(mag_all) else np.linspace(-2, 2, len(LOC_BINS))   # same number of bins as (b)
-axes_c = stacked_hists(x_b + HIST_W + GAP, mag_vals, mag_mtj, mag_bins,
+axes_c = stacked_hists(x_b + HIST_W + GAP_BC, mag_vals, mag_mtj, mag_bins,
                        lambda m: f'{m:+.2f}'.replace('-', '−'), 'Magnitude − USGS mag')
-axes_c[0].text(-0.15, 0.87, '(d)', transform=axes_c[0].transAxes, ha='left', va='bottom', fontsize=13, fontweight='bold')
+axes_c[0].text(0, 0.87, '(d)', transform=axes_c[0].transAxes, ha='left', va='bottom', fontsize=13, fontweight='bold')
 for ax in axes_c:
     ax.axvline(0, color='k', lw=0.8, alpha=0.5)
 
@@ -274,7 +277,7 @@ ax_map = fig.add_axes(rect(MARGIN_L, map_w), projection=proj)
 ax_map.set_extent(extent, crs=proj)
 
 # Inset: zoom on the MTJ region, above the histograms and spanning both columns
-in_w = 2 * HIST_W + GAP
+in_w = 2 * HIST_W + GAP_BC
 ax_in = fig.add_axes([x_b / fig_w, (MARGIN_B + map_h - IN_H) / fig_h, in_w / fig_w, IN_H / fig_h], projection=proj)
 in_h = IN_H
 in_ext = list(INSET_BOUNDS)                      # widen one side so the extent matches the inset's shape (no shrinking)
@@ -314,12 +317,11 @@ for ax in (ax_map, ax_in):
     ax.scatter(usgs_pts.usgs_lon, usgs_pts.usgs_lat, marker='x', c='black', s=35, linewidths=1.1,
                transform=proj, zorder=6, alpha=0.5, label='ANSS locations')
 
-ax_map.set_xticks(np.linspace(extent[0], extent[1], 5), crs=proj)
-ax_map.set_yticks(np.linspace(extent[2], extent[3], 5), crs=proj)
-ax_map.xaxis.set_major_formatter(LongitudeFormatter(number_format='.2f'))
-ax_map.yaxis.set_major_formatter(LatitudeFormatter(number_format='.2f'))
-ax_map.set_xlabel('Longitude')
-ax_map.set_ylabel('Latitude')
+for set_ticks, lo_, hi_ in ((ax_map.set_xticks, *extent[:2]), (ax_map.set_yticks, *extent[2:])):   # on round 0.1 deg values
+    set_ticks(np.round(np.linspace(np.ceil(lo_ * 10) / 10, np.floor(hi_ * 10) / 10, 5), 1), crs=proj)
+ax_map.set_xticks(ax_map.get_xticks()[:-1], crs=proj)   # easternmost label would run into panel (c)
+ax_map.xaxis.set_major_formatter(LongitudeFormatter(number_format='.1f'))
+ax_map.yaxis.set_major_formatter(LatitudeFormatter(number_format='.1f'))
 ax_map.text(0.01, 0.98, '(a)', transform=ax_map.transAxes, ha='left', va='top', fontsize=13, fontweight='bold')
 ax_map.legend(loc='lower left', fontsize=9, framealpha=0.9)
 

@@ -113,15 +113,20 @@ print(f"4th-station distance computed for {_n_valid}/{len(catalog)} events "
 # ── Build the figure ──────────────────────────────────────────────────────
 # Exact per-panel placement [left, bottom, width, height] (figure fraction).
 # Edit these directly to hand-tune the layout.
+FIG_W, FIG_H = 17.5, 9
+# The map is as tall as the histogram stack on the right (bottom of panel4 to top of panel2); its width follows from the
+# extent's aspect ratio (equal-aspect degrees), so it is computed here rather than typed in.
+STACK_Y0, STACK_H = 0.06, 0.86
+map_w = (view_extent[1] - view_extent[0]) / (view_extent[3] - view_extent[2]) * STACK_H * FIG_H / FIG_W
+panel_x = 0.04 + map_w + 0.055             # histograms start just right of the map (room for their y labels)
 AX_POS = {
-    'map':      [0.04, 0.06, 0.52, 0.88],  # centerpiece
-    'map_cbar': [0.525, 0.06, 0.015, 0.88],
-    'panel2':   [0.71, 0.70, 0.26, 0.22],  # top-right    (blank for now)
-    'panel3':   [0.71, 0.38, 0.26, 0.22],  # middle-right (blank for now)
-    'panel4':   [0.71, 0.06, 0.26, 0.22],  # bottom-right (blank for now)
+    'map':    [0.04, STACK_Y0, map_w, STACK_H],           # centerpiece
+    'panel2': [panel_x, 0.70, 0.26, 0.22],                # top-right    magnitude
+    'panel3': [panel_x, 0.38, 0.26, 0.22],                # middle-right depth
+    'panel4': [panel_x, 0.06, 0.26, 0.22],                # bottom-right distance to 4th station
 }
 
-fig = plt.figure(figsize=(16, 9))
+fig = plt.figure(figsize=(FIG_W, FIG_H))
 
 # -- Centerpiece: map of USGS/ANSS event locations ---------------------------
 ax_map = fig.add_axes(AX_POS['map'], projection=proj)
@@ -154,8 +159,8 @@ sc = ax_map.scatter(
 # (Ferndale NE, MTJ SW) to keep the two boxes apart.
 _MAINSHOCKS = {
     'Ridgecrest\nM7.1 (2019)':  {'loc': (35.7695, -117.5990), 'offset': (40, -25), 'ha': 'left',  'va': 'top'},
-    'Ferndale\nM6.4 (2022)':    {'loc': (40.5268, -124.4227), 'offset': (35, 30), 'ha': 'left',  'va': 'bottom'},
-    'El Mayor\nM7.2 (2010)':    {'loc': (32.2863, -115.2950), 'offset': (-25, -42), 'ha': 'center', 'va': 'top'},
+    # 'Ferndale\nM6.4 (2022)':    {'loc': (40.5268, -124.4227), 'offset': (35, 30), 'ha': 'left',  'va': 'bottom'},
+    # 'El Mayor\nM7.2 (2010)':    {'loc': (32.2863, -115.2950), 'offset': (-25, -42), 'ha': 'center', 'va': 'top'},
     'MTJ\nM7.0 (2024)':         {'loc': (40.3740, -125.0217), 'offset': (-35, -30), 'ha': 'right', 'va': 'top'},
 }
 _star_color = 'gold'
@@ -175,11 +180,11 @@ for _label, _spec in _MAINSHOCKS.items():
         arrowprops=dict(arrowstyle='-', color='black', lw=0.8, shrinkA=0, shrinkB=6),
     )
 
-# Colorbar hugs the map's actual (aspect-constrained) box, not the nominal AX_POS['map'].
-ax_map.apply_aspect()
-_p = ax_map.get_position()
-cbar_ax = fig.add_axes([_p.x1 + 0.012, _p.y0, 0.012, _p.height])
-cbar = fig.colorbar(plt.cm.ScalarMappable(norm=sc.norm, cmap=sc.cmap), cax=cbar_ax)   # opaque (sc has alpha)
+ax_map.text(0.01, 0.99, '(a)', transform=ax_map.transAxes, ha='left', va='top', fontsize=13, fontweight='bold', zorder=30)
+
+# Horizontal colorbar over the empty ocean at the map's lower left
+cbar_ax = ax_map.inset_axes([0.04, 0.09, 0.30, 0.022], zorder=30)
+cbar = fig.colorbar(plt.cm.ScalarMappable(norm=sc.norm, cmap=sc.cmap), cax=cbar_ax, orientation='horizontal')   # opaque (sc has alpha)
 cbar.set_label('ANSS Magnitude')
 
 # -- panel2: magnitude histogram ----------------------------------------------
@@ -203,8 +208,9 @@ ax4.hist(catalog['dist_4th_station_km'].dropna(), bins=30,
 ax4.set_xlabel('Distance to 4th station (km)')
 ax4.set_ylabel('Count')
 
-for _ax in (ax2, ax3, ax4):
+for _ax, _tag in ((ax2, '(b)'), (ax3, '(c)'), (ax4, '(d)')):
     _ax.spines[['top', 'right']].set_visible(False)
+    _ax.text(0.98, 0.97, _tag, transform=_ax.transAxes, ha='right', va='top', fontsize=13, fontweight='bold')
 
 fig.savefig(os.path.join(OUTPUT_DIR, 'figures', 'data_california_map.png'), dpi=300, bbox_inches='tight')
 fig.savefig(os.path.join(OUTPUT_DIR, 'figures', 'data_california_map.pdf'), bbox_inches='tight')

@@ -32,7 +32,7 @@ import benchmark.config_california as config
 from benchmark import parsing_tools
 
 # Sequence -> case-study key in config.FOCUS_EVENTS_MAINSHOCK.  The figure size follows the map extent (see the paper-style cell).
-SEQUENCE = os.environ.get('SEQUENCE', 'MTJ')     # 'MTJ' | 'Ridgecrest' | 'ElMayor' | 'Ferndale'
+SEQUENCE = os.environ.get('SEQUENCE', 'Ridgecrest')     # 'MTJ' | 'Ridgecrest' | 'ElMayor' | 'Ferndale'
 CASE_KEY = {'Ridgecrest': 'Ridgecrest', 'MTJ': 'MTJ_2024_M7', 'ElMayor': 'ElMayor', 'Ferndale': 'Ferndale'}[SEQUENCE]
 MAINSHOCK_ID = config.FOCUS_EVENTS_MAINSHOCK[CASE_KEY]   # starred on the map
 RUNS = {'epic': 'gray', 'control': 'blue', 'rerun': 'red'}          # plotted, in draw order
@@ -49,7 +49,7 @@ USGS_CACHE = Path(__file__).resolve().parent / 'output' / f'usgs_cache_{SEQUENCE
 all_logs = {}
 for which, folder in LOG_RUNS.items():
     run_dir = ROOT / 'log_files' / f'{SEQUENCE}-selected' / f'{SEQUENCE}_{folder}'
-    #run_dir = run_dir / 'epic' if (run_dir / 'epic').is_dir() else run_dir    # some runs still have the nested folder
+    run_dir = run_dir / 'epic' if (run_dir / 'epic').is_dir() else run_dir    # some runs still have the nested folder
     
     # If not found
     if not run_dir.is_dir():
@@ -177,7 +177,8 @@ BUF = 0.1                                        # degrees added around the plot
 MAP_PCT = float(os.environ.get('MAP_PCT', {'Ridgecrest': 96}.get(SEQUENCE, 100)))  # middle percentile range of the plotted points that sets the map extent: 100 = every point,
                                                  # e.g. 96 lets the farthest 2% on each side run off the map edge (histograms still include them)
 MAP_W, MAP_H_MIN, MAP_H_MAX = 9.0, 4.5, 7.5      # map panel (inches): width, and the limits of its height
-HIST_W, GAP = 2.5, 0.6                           # width of each histogram column; gap before each column (room for the (b)/(c) labels)
+HIST_W, GAP = 2.5, 0.2625                           # width of each histogram column; gap before (b)
+GAP_BC = 0.2625                                  # gap between (b) and (c)
 MARGIN_L, MARGIN_R, MARGIN_B, MARGIN_T = 0.9, 0.2, 1.0, 0.4
 
 # -- Map extent from every plotted point (EPIC and USGS locations), then padded to the map box's aspect --
@@ -197,7 +198,7 @@ else:
     half = 0.5 * (extent[1] - extent[0]) / box
     c = 0.5 * (extent[2] + extent[3]); extent[2], extent[3] = c - half, c + half
 
-fig_w = MARGIN_L + map_w + 2 * (GAP + HIST_W) + MARGIN_R
+fig_w = MARGIN_L + map_w + GAP + 2 * HIST_W + GAP_BC + MARGIN_R
 fig_h = MARGIN_B + map_h + MARGIN_T
 
 # make a rectangle
@@ -219,10 +220,10 @@ def stacked_hists(x, values, bins, fmt, xlabel, tag, log=False):
         if len(stats):
             ax.hist(stats, bins=bins, rwidth=0.9, color=color, alpha=0.7)
             med = np.median(stats)
-            ax.axvline(med, ymax=0.55, color=color, ls='--', lw=1.5)      # stops above the bars, below the labels
-            ax.annotate(fmt(med), xy=(0.03, 0.96), xytext=(0, -17), xycoords='axes fraction', textcoords='offset points',
+            ax.axvline(med, ymax=0.75, color=color, ls='--', lw=1.5)      # stops above the bars, below the labels
+            ax.annotate(fmt(med), xy=(0.03, 0.82), xytext=(0, -17), xycoords='axes fraction', textcoords='offset points',
                         ha='left', va='top', fontsize=11, color=color, fontweight='bold')
-        ax.annotate(LABELS[which], xy=(0.03, 0.96), xycoords='axes fraction', ha='left', va='top',
+        ax.annotate(LABELS[which], xy=(0.03, 0.82), xycoords='axes fraction', ha='left', va='top',
                     fontsize=13, color=color, fontweight='bold')
         ax.set_yticks([])
         ax.spines[['top', 'right', 'left']].set_visible(False)
@@ -231,8 +232,8 @@ def stacked_hists(x, values, bins, fmt, xlabel, tag, log=False):
     axes[-1].set_xlabel(xlabel)
     ymax = max(a.get_ylim()[1] for a in axes)
     for a in axes:
-        a.set_ylim(0, 2.0 * ymax)   # headroom: bars top out at half height so the name/median labels sit clear above them
-    axes[0].text(-0.2, 0.87, tag, transform=axes[0].transAxes, ha='left', va='bottom', fontsize=13, fontweight='bold')
+        a.set_ylim(0, 1.4 * ymax)   # headroom: tallest bar reaches ~70% of the panel
+    axes[0].text(0, 0.87, tag, transform=axes[0].transAxes, ha='left', va='bottom', fontsize=13, fontweight='bold')
     return axes
 
 
@@ -247,7 +248,7 @@ axes_b[-1].set_xscale('log')
 axes_b[-1].xaxis.set_major_formatter(FuncFormatter(lambda x, _: f'{x:g}'))
 
 # -- (c) magnitude error (shared bins) --
-axes_c = stacked_hists(x_b + HIST_W + GAP, {w: r.mag_err.dropna().values for w, r in results.items()}, mag_bins,
+axes_c = stacked_hists(x_b + HIST_W + GAP_BC, {w: r.mag_err.dropna().values for w, r in results.items()}, mag_bins,
                        lambda m: f'{m:+.2f}'.replace('-', '−'), 'EPIC mag − USGS mag', '(c)')
 for ax in axes_c:
     ax.axvline(0, color='k', lw=0.8, alpha=0.5)
@@ -291,12 +292,10 @@ ax_map.scatter(usgs.loc[MAINSHOCK_ID, 'lon'], usgs.loc[MAINSHOCK_ID, 'lat'], mar
                edgecolors='black', linewidths=0.8, transform=proj, zorder=20, label='ANSS mainshock')
 
 # Formatting
-ax_map.set_xticks(np.linspace(extent[0], extent[1], 5), crs=proj)
-ax_map.set_yticks(np.linspace(extent[2], extent[3], 5), crs=proj)
-ax_map.xaxis.set_major_formatter(LongitudeFormatter(number_format='.2f'))
-ax_map.yaxis.set_major_formatter(LatitudeFormatter(number_format='.2f'))
-ax_map.set_xlabel('Longitude')
-ax_map.set_ylabel('Latitude')
+for set_ticks, lo_, hi_ in ((ax_map.set_xticks, *extent[:2]), (ax_map.set_yticks, *extent[2:])):   # on round 0.1 deg values
+    set_ticks(np.round(np.linspace(np.ceil(lo_ * 10) / 10, np.floor(hi_ * 10) / 10, 5), 1), crs=proj)
+ax_map.xaxis.set_major_formatter(LongitudeFormatter(number_format='.1f'))
+ax_map.yaxis.set_major_formatter(LatitudeFormatter(number_format='.1f'))
 ax_map.text(0.98, 0.02, f'EPIC locations at {N_TRIGS} stations', transform=ax_map.transAxes,
             ha='right', va='bottom', fontsize=13, fontweight='bold', color='black',
             bbox=dict(boxstyle='round', facecolor='white', alpha=0.7, edgecolor='none'))
