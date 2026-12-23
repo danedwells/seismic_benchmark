@@ -12,10 +12,29 @@ For every ComCat event with an EPIC log (<anss_id>.log in the sigma_and_prior ru
   1. finds the EPIC event that matches the USGS/ANSS event (parsing_tools.match_event),
   2. starts the search grid at lat0/lon0 of the FIRST L:E: line of that event in the log
      (EPIC's own starting point; see AMY_SCRIPTS_REVIEW.md, "Reproducing the EPIC replays"),
-  3. steps through the logged versions in order.  Each version's E:I:T: triggers (every trigger, up to two per station,
-     all counting equally) go to E2Location_locate, which re-centres the grid on its location after every station,
+  3. steps through the logged L:E: lines in order and replays EPIC's searches (rules 4-8 below).  The LAST search of a version is the version's location,
   4. recomputes the magnitude at the new location from the logged Pd values (log_pd column), each trigger weighted by its seconds of waveform
      (linear taper, 0 s -> 0, >= 4 s -> 1; every trigger counts, whatever the number per station).
+
+EPIC-matching rules (2026-12-16).  Why: with one search per version and no knowledge of EPIC's station rules, bEPIC reproduced EPIC's own location in only 55-62 % of
+versions; these rules bring it to 97-99 % (California / Ridgecrest / MTJ, EPIC logs, 50/25 grid).  Evidence, numbers and the scripts that tested them:
+log_scripts/test_scripts/grid_reproduction_2026-12/README.md; the helpers are in benchmark/parsing_tools.py ("EPIC replay rules").  Numbering follows the summary of the
+inconsistencies between the EPIC logs and the bEPIC replay.
+  4  ONE SEARCH PER L:E: LINE (always on).  EPIC searches once per added trigger and re-centres its grid after every search; a logged version can hold several L:E:
+     lines.  Search k uses the first nT triggers (E:I:T: `order`) of its version's block (up to two per station, all counting equally) and goes to E2Location_locate,
+     which re-centres the grid on its location.  (Before: one search per version with the whole block.)  A version with NO L:E: line (69 % of the logged versions) is a
+     version in which EPIC ran no location: its logged solution repeats the previous version's (100 % of them), so the replay keeps the previous location, with no search.
+  5  TRIGGER CAP (always on).  MAX_TRIGS = 10 counts TRIGGERS.  An event stops at the first search that uses 10 triggers: that version is its last row (location,
+     magnitude and counts from its first 10 triggers) and later versions are not run, to save compute (they are not used in the analysis).
+  6  'build'  Event-build searches (L:E: field s = 1 or 2) start at their logged lat0/lon0: EPIC does not always start them at its previous solution.  Normal
+     relocations (s = 3) start at the previous bEPIC solution (EPIC does so 100 %).
+  7  'cluster'  EPIC counts a cluster of nearby stations (Mammoth, BK.*, RXH + 5062, E:C: column `cluster`) as ONE station.  n_eff = stations outside clusters + clusters:
+     n_eff == 1 -> the event is put on the last-triggered station; n_eff == 2 -> the 2:1 point of the first two stations; n_eff >= 3 -> normal grid search with all
+     triggers (parsing_tools.cluster_rule has the details and the s = 2 exception).  Only the location is affected; the magnitude still uses every trigger.
+  8  'tterr999'  In some searches EPIC's per-trigger table (L:T:) has tterr = -999 on the newest trigger and an otherwise empty record; that trigger is left out of that
+     search only (the next search includes it).  Meaning of -999 unknown; bEPIC matches EPIC in 10 of 22 such searches within 1 km this way (parsing_tools.dropped_triggers).
+Rules 6, 7 and 8 are listed in RULES below: to REVERT one, comment out its line.  Results made with a different RULES set are not comparable; the results file of the
+runs before these rules is kept as output/<SEQUENCE>_station_masking_before_epic_rules.csv (copied once, before the first write).
 
 Alert rule: the first version with >= ALERT_MIN_STATIONS distinct stations (nS, not triggers) is flagged `alert`.
 
@@ -26,6 +45,7 @@ import io
 import os
 import sys
 import contextlib
+import shutil
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
@@ -43,7 +63,7 @@ from benchmark.metrics import _haversine_km
 from bEPIC import EPIC_locate_prelim
 from benchmark import parsing_tools
 
-SEQUENCE = 'California_Benchmark'      # 'California_Benchmark' | 'Ridgecrest' | 'MTJ' | 'Testsuite'
+SEQUENCE = os.environ.get('SEQUENCE', 'California_Benchmark')      # 'California_Benchmark' | 'Ridgecrest' | 'MTJ' | 'Testsuite'  (env var SEQUENCE overrides)
 
 SCENARIOS = {
     'California_Benchmark': dict(ready=True, case='California_Benchmark', sigma_s=0.35), 
@@ -56,11 +76,19 @@ if not SC['ready']:
     raise NotImplementedError(f'{SEQUENCE}: no EPIC logs yet (placeholder)')
 
 # -- bEPIC settings --
-GRID_SIZE, GRID_KM = 13,26          # 2 km spacing, (2*13+1)^2 nodes, 52 x 52 km box
-SIGMA_S, EDT_SIGMA_S = 0.35, 0.02 #SC['sigma_s'], 0.02
+# GRID_SIZE, GRID_KM = 20,40          # 2 km spacing, (2*13+1)^2 nodes, 52 x 52 km box   (previous setting)
+GRID_SIZE, GRID_KM = 50, 25         # the EPIC logs' own grid (GridSize 50, GridKm 25): 0.5 km spacing, 101 x 101 nodes, +-25 km box
+SIGMA_S, EDT_SIGMA_S = SC['sigma_s'], 0.02
 MIN_STATIONS_GRID_SEARCH = 3         # EPIC: below 3 stations no grid search (station / 2:1 point)
 MIGRATE_MIN_STATIONS = 1             # re-centre the grid after every station
-MAX_TRIGS = 10                       # locator trigger cap; high so late versions with 2 triggers/station are not truncated
+MAX_TRIGS = 10                       # cap on TRIGGERS (EPIC's own limit is 10 STATIONS), kept at 10.  Each event stops at the first search that uses 10 triggers: that version is its last
+                                     # row (location, magnitude and counts from its first 10 triggers) and later versions are not run, to save compute (they are not used in the analysis)
+# -- EPIC-matching rules 6-8 (see the docstring; 4 and 5 are built into the loop).  To REVERT a rule, comment out its line. --
+RULES = {
+    'build',        # 6  event-build searches (L:E: s = 1, 2) start at their logged lat0/lon0, not at the previous solution
+    'cluster',      # 7  stations in one EPIC cluster count once (parsing_tools.cluster_rule)
+    'tterr999',     # 8  leave out the trigger EPIC marks tterr = -999 in that search (parsing_tools.drop_tterr999)
+}
 # -- Knobs to turn (defaults = EPIC-like) --
 ACTIVITY_THRESHOLD = 0.40            # station mask: minimum availability
 SEARCH_DEPTHS = [8.0]                # km
@@ -118,14 +146,7 @@ if todo:
 usgs = usgs.set_index('anss_id')
 
 #%% Log readers and the locator
-def read_le(path):
-    """L:E: lines (EPIC's location searches): eventid, ver, lat0, lon0 = where each search started."""
-    rows = []
-    for f in parsing_tools._lines(path, '| INFO | L:E:'):
-        if len(f) >= 5 and f[0].lstrip('-').isdigit():
-            rows.append((int(f[0]), int(f[1]), float(f[3]), float(f[4])))
-    return pd.DataFrame(rows, columns=['eventid', 'ver', 'lat0', 'lon0'])
-
+# L:E: (searches), E:C: (clusters) and L:T: (-999 triggers) of a log are read with parsing_tools.read_le / cluster_labels / dropped_triggers
 def locate(event, g, prior, inventory):
     """One bEPIC step: triggers g (a DataFrame) -> (lat, lon).  Re-centres `event` on the result."""
     event.time = g.t.min()
@@ -213,39 +234,69 @@ for anss_id, ei in logs.items():
     for c in ('eventid', 'ver', 'order', 'lat', 'lon', 'log_pd', 'updm', 'buftime'):
         trig[c] = pd.to_numeric(trig[c], errors='coerce')
     trig = trig[trig.eventid == eventid]
-    le = read_le(path)
+    le = parsing_tools.read_le(path)
     le = le[le.eventid == eventid]                                  # the event's L:E: lines in log order
     if trig.empty or le.empty:
         continue
-    jobs.append((trig.t.min(), anss_id, eventid, u, trig, le.iloc[0], ei[ei.eventid == eventid].set_index('ver')))
+    lab = parsing_tools.cluster_labels(path) if 'cluster' in RULES else {}          # rule 7: this log's own cluster labels
+    drops = parsing_tools.dropped_triggers(path) if 'tterr999' in RULES else {}     # rule 8: {(eventid, ver, nT): {(net, sta, chan)}}
+    jobs.append((trig.t.min(), anss_id, eventid, u, trig, le, ei[ei.eventid == eventid].set_index('ver'), lab, drops))
 print(f'{len(jobs)} events to re-run')
 
 #%% Re-run, oldest event first (the ETAS prior must only see earlier events)
 rows = []
-for t0, anss_id, eventid, u, trig, start, ei in sorted(jobs, key=lambda j: j[0]):
+for t0, anss_id, eventid, u, trig, le, ei, lab, drops in sorted(jobs, key=lambda j: j[0]):
     prior = etas_prior(t0, anss_id)
     inventory = load_inventory(anss_id)
-    event = EPIC_locate_prelim.Event(lat=start.lat0, lon=start.lon0, time=t0, misfit_rms=0, misfit_ave=0,
+    event = EPIC_locate_prelim.Event(lat=le.lat0.iloc[0], lon=le.lon0.iloc[0], time=t0, misfit_rms=0, misfit_ave=0,
                                      eventid=str(eventid), version=0)       # grid starts at EPIC's own starting point
     alerted = False
-    for ver, tv in trig.groupby('ver'):                                     # versions in order; the grid migrates between them
-        g = tv.sort_values('order').reset_index(drop=True)
-        lat, lon = locate(event, g, prior, inventory)
+    capped = False
+    lat = lon = None                                                        # EPIC's current location of this event
+    for ver, tv in trig.groupby('ver'):                                     # versions in order; the grid migrates between searches
+        g = tv.sort_values('order').reset_index(drop=True)                  # the version's final trigger block
+        searches = le[le.ver == ver]                                        # EPIC's searches inside this version (one per added trigger)
+        n_run = 0
+        if searches.empty and lat is None:                                  # no L:E: line and nothing to carry over (not seen in the logs): one search with the whole block
+            lat, lon = locate(event, g, prior, inventory)
+            n_run = 1
+        # (no L:E: line otherwise: EPIC ran no location in this version, so lat, lon stay those of the previous version)
+        for sr in searches.itertuples():                                    # rule 4: one search per L:E: line
+            if 'build' in RULES and sr.s != 3:                              # rule 6: event-build search, EPIC's own start instead of the previous solution
+                event.lat, event.lon = sr.lat0, sr.lon0
+            gs = g.iloc[:sr.nT]                                             # rule 4: the first nT triggers of the block
+            if 'tterr999' in RULES:                                         # rule 8: leave out the trigger EPIC marked tterr = -999 in this search
+                gs = parsing_tools.drop_tterr999(gs, drops.get((eventid, ver, sr.nT)))
+            if 'cluster' in RULES:                                          # rule 7: a station cluster counts once
+                gs = parsing_tools.cluster_rule(gs, lab, sr.s)
+            lat, lon = locate(event, gs, prior, inventory)                  # the last search of the version is the version's location
+            n_run += 1
+            if sr.nT >= MAX_TRIGS:                                          # rule 5: 10 triggers reached: no more searches for this event (later versions are not used)
+                capped = True
+                break
+        if capped:
+            g = g.iloc[:MAX_TRIGS]                                          # this version stops at the cap: location, magnitude and counts all use its first 10 triggers
         n_sta = g[['net', 'sta']].drop_duplicates().shape[0]
         alert = (not alerted) and n_sta >= ALERT_MIN_STATIONS               # first version with enough stations
         alerted |= alert
         e = ei.loc[ver] if ver in ei.index else None                        # EPIC's own solution, for comparison only; never used in the relocation
-        rows.append(dict(anss_id=anss_id, eventid=eventid, ver=ver, nS=n_sta, nT=len(g), alert=alert,
+        rows.append(dict(anss_id=anss_id, eventid=eventid, ver=ver, nS=n_sta, nT=len(g), n_search=n_run, alert=alert,
                          lat=lat, lon=lon, mag=pd_magnitude(g, lat, lon),
                          usgs_lat=u.lat, usgs_lon=u.lon, usgs_mag=u.mag,
                          epic_lat=e.lat if e is not None else np.nan, epic_lon=e.lon if e is not None else np.nan,
                          epic_mag=e.mag if e is not None else np.nan, epic_alerted=bool(e.Ast == 1) if e is not None else False))
+        if capped:                                                          # the capped version is the event's last row; skip the remaining versions
+            break
 
 res = pd.DataFrame(rows)
 res['loc_err_km'] = _haversine_km(res.usgs_lat.values, res.usgs_lon.values, res.lat.values, res.lon.values)
 res['epic_err_km'] = _haversine_km(res.usgs_lat.values, res.usgs_lon.values, res.epic_lat.values, res.epic_lon.values)
 res['mag_err'] = res.mag - res.usgs_mag
-res.to_csv(OUT / f'{SEQUENCE}_station_masking.csv', index=False)
+out_csv = OUT / f'{SEQUENCE}_station_masking.csv'
+backup = OUT / f'{SEQUENCE}_station_masking_before_epic_rules.csv'          # results of the runs before rules 4-8; copied once, never overwritten
+if out_csv.exists() and not backup.exists():
+    shutil.copy2(out_csv, backup)
+res.to_csv(out_csv, index=False)
 
 a = res[res.alert]
 print(f'{res.anss_id.nunique()} events, {len(a)} reach nS >= {ALERT_MIN_STATIONS}')

@@ -12,6 +12,11 @@ For the log runs, reads every <anss_id>.log in a run folder (parsing_tools.py), 
 USGS/ANSS event (within MAX_ORIGIN_DIFF_S and 100 km), saves every version of that event whose station count (nS, the E:I: column) reaches N_TRIGS (epic_alerted = 1 if EPIC alerted
 at that version), and plots the first of them that alerted (ALERTS_ONLY; parsing_tools.pick_version).  Events without one are skipped.
 USGS solutions are cached to a CSV so re-runs don't re-query ComCat.
+
+NEW_LOGS=1 python paper_figure_bm_log_error_histogram_map.py   (2026-12-18)  Amy's California benchmark runs on the intended 25/50 grid (log_files/California_Benchmark-selected/
+  California_Benchmark_{control,sigma_and_prior}/epic; the old 50/25 runs are in old_50_25/).  Control and ETAS are then both the real EPIC logs (ETAS = sigma_and_prior, not the bEPIC re-run
+  csv); EPIC has no 25/50 run yet and is drawn as 'results pending'.  Files get the suffix _logs_25_50 (log_results_..., figure) so the old ones are not overwritten.  Without NEW_LOGS the
+  script reads the same folders, i.e. NOW the new control / sigma_and_prior logs together with the old 50/25 EPIC logs: do not mix them.
 """
 #%%
 import os
@@ -38,7 +43,31 @@ RUNS = {'epic': 'gray', 'control': 'blue', 'rerun': 'red'}          # plotted, i
 LABELS = {'epic': 'EPIC', 'control': 'Control', 'rerun': 'ETAS'}   # names shown on the paper figure
 LOG_RUNS = {'epic': {'California_Benchmark': 'EPIC', 'Testsuite': 'EPIC'}[SEQUENCE], 'control': 'control', 'sigma_only': 'sigma_only', 'sigma_and_prior': 'sigma_and_prior'}   # run -> log folder suffix
 
-N_TRIGS = 6
+NEW_LOGS = os.environ.get('NEW_LOGS') == '1'      # Amy's 25/50 logs: Control and ETAS from the logs, EPIC pending
+LOG_TAG = '_logs_25_50' if NEW_LOGS else ''
+# NEW_LOGS only: what fills the EPIC panel while there is no 25/50 EPIC log.  'pending' = empty panel; 'replay' = bEPIC replay of the old EPIC logs at 25/50 (no prior, sigma 1, no mask:
+# rerun_ALL.py RUN=epic OUT_TAG=_epic_sched_epicold); 'old_logs' = the old 50/25 EPIC logs themselves.  The figure file gets the suffix _epic_<source>.
+EPIC_SOURCE = os.environ.get('EPIC_SOURCE', 'pending')
+EPIC_REPLAY_CSV = Path(__file__).resolve().parent / 'output' / 'rerun_ALL_California_Benchmark_epic_g25_50_epic_sched_epicold.csv'
+# NEW_LOGS only: ETAS panel from 'log' (Amy's sigma_and_prior log; she ran sigma 0.22 by mistake, 0.35 is the calibrated value) or 'replay' (bEPIC replay with her per-event priors and the station
+# mask at ETAS_SIGMA, default 0.35: rerun_ALL.py RUN=rerun PER_EVENT=1 SIGMA_S=0.35 OUT_TAG=_newlogs_perevent_mask_fresh_sig0.35)
+ETAS_SOURCE = os.environ.get('ETAS_SOURCE', 'log')
+ETAS_SIGMA = os.environ.get('ETAS_SIGMA', '0.35')
+# ETAS_TRIGGERS: 'etas' = triggers / schedule of Amy's ETAS log (default); 'control' = those of the CONTROL log (rerun_ALL.py LOGS_FROM=control OUT_TAG=_newlogs_perevent_sig<x>_ctltrig, mask on)
+ETAS_TRIGGERS = os.environ.get('ETAS_TRIGGERS', 'etas')
+ETAS_REPLAY_CSV = Path(__file__).resolve().parent / 'output' / ('rerun_ALL_California_Benchmark_rerun_g25_50_newlogs_perevent_' + (
+    f'mask_fresh_sig{ETAS_SIGMA}.csv' if ETAS_TRIGGERS == 'etas' else f'sig{ETAS_SIGMA}_ctltrig.csv'))
+FIG_TAG = (LOG_TAG + (f'_epic_{EPIC_SOURCE}' if NEW_LOGS and EPIC_SOURCE != 'pending' else '')
+           + (f'_etas_replay_sig{ETAS_SIGMA.replace(".", "")}' + ('_ctltrig' if ETAS_TRIGGERS == 'control' else '') if NEW_LOGS and ETAS_SOURCE == 'replay' else ''))
+if NEW_LOGS:
+    LOG_RUNS.pop('sigma_only')                        # no 25/50 run of this
+    if EPIC_SOURCE != 'old_logs':
+        LOG_RUNS.pop('epic')
+    LABELS['epic'] = {'pending': 'EPIC', 'replay': 'EPIC (replay)', 'old_logs': 'EPIC (50/25 logs)'}[EPIC_SOURCE]
+    if ETAS_SOURCE == 'replay':
+        LABELS['rerun'] = f'ETAS σ = {ETAS_SIGMA} (replay)' if ETAS_TRIGGERS == 'etas' else f'ETAS σ = {ETAS_SIGMA}, Control triggers'
+
+N_TRIGS = 4
 MAX_ORIGIN_DIFF_S = 30          # match log event to USGS origin time within this
 MIN_USGS_MAG = 3.5            # only compare events with USGS magnitude >= this (None = all)
 ALERTS_ONLY = True              # plot the first version with nS >= N_TRIGS that EPIC alerted on (False: first version, alerted or not)
@@ -138,12 +167,18 @@ for which, logs in all_logs.items():
 
 # Every version of every log run, for tables and other scripts (they pick the version with parsing_tools.pick_version)
 pd.concat([v.assign(run=w) for w, v in all_versions.items()]).to_csv(
-    Path(__file__).resolve().parent / 'output' / f'log_results_{SEQUENCE}_nS{N_TRIGS}.csv', index=False)
+    Path(__file__).resolve().parent / 'output' / f'log_results_{SEQUENCE}_nS{N_TRIGS}{LOG_TAG}.csv', index=False)
 
 # GEt the RERUN of station masking from bEPIC w/sigma and ETAS prior
 # bEPIC re-run: every version too (run_station_masking.py)
 rerun_csv = Path(__file__).resolve().parent / 'output' / f'{SEQUENCE}_station_masking.csv'
-if rerun_csv.exists():
+if NEW_LOGS:
+    all_versions['rerun'] = pd.read_csv(ETAS_REPLAY_CSV) if ETAS_SOURCE == 'replay' else all_versions['sigma_and_prior']   # replay (mask, sigma 0.22) or the real EPIC ETAS logs
+    if EPIC_SOURCE == 'replay':
+        all_versions['epic'] = pd.read_csv(EPIC_REPLAY_CSV)                                        # bEPIC replay, 25/50, no prior, sigma 1, no mask
+    elif EPIC_SOURCE == 'pending':
+        all_versions['epic'] = pd.DataFrame(columns=all_versions['control'].columns)               # placeholder: 'results pending'
+elif rerun_csv.exists():
     all_versions['rerun'] = pd.read_csv(rerun_csv)
 else:
     warnings.warn(f'ETAS: {rerun_csv.name} not found; plotting a placeholder')
@@ -209,27 +244,27 @@ def stacked_hists(x, values, mtj_values, bins, fmt, xlabel):
         if len(stats):
             ax.hist(stats, bins=bins, rwidth=0.9, color=color, alpha=0.7, weights=np.full(len(stats), 1 / len(stats)))
             med = np.median(stats)
-            ax.axvline(med, ymax=0.75, color=color, ls='--', lw=1.5)      # stops above the bars, below the labels
+            ax.axvline(med, ymax=0.68, color=color, ls='--', lw=1.5)      # stops below the labels
             ax.annotate(fmt(med), xy=(0.03, 0.82), xytext=(0, -17), xycoords='axes fraction', textcoords='offset points',
                         ha='left', va='top', fontsize=11, color=color, fontweight='bold')
             sub = mtj_values[which]
             if len(sub):
                 ax.hist(sub, bins=bins, histtype='step', color=color, lw=1.6, weights=np.full(len(sub), 1 / len(sub)))
                 msub = np.median(sub)
-                ax.axvline(msub, ymax=0.75, color=color, ls=':', lw=1.8)
+                ax.axvline(msub, ymax=0.68, color=color, ls=':', lw=1.8)
                 ax.annotate('MTJ ' + fmt(msub), xy=(0.03, 0.82), xytext=(0, -31), xycoords='axes fraction',
                             textcoords='offset points', ha='left', va='top', fontsize=9, color=color, fontweight='bold')
         else:
             ax.text(0.5, 0.25, 'results pending', transform=ax.transAxes, ha='center', va='center',
                     fontsize=11, color=color, alpha=0.6, style='italic')
         ax.annotate(LABELS[which], xy=(0.03, 0.82), xycoords='axes fraction', ha='left', va='top',
-                    fontsize=13, color=color, fontweight='bold')
+                    fontsize=min(13, 13 * 22 / len(LABELS[which])), color=color, fontweight='bold')   # long names shrink to fit the panel
         ax.set_yticks([])
         ax.spines[['top', 'right', 'left']].set_visible(False)
         if i < len(RUNS) - 1:
             ax.tick_params(labelbottom=False, bottom=False)
     axes[-1].set_xlabel(xlabel)
-    ymax = max(a.get_ylim()[1] for a in axes)
+    ymax = max(a.get_ylim()[1] for a, which in zip(axes, RUNS) if len(values[which]))   # a 'results pending' panel has the default ylim (0, 1): it must not set the scale
     for a in axes:
         a.set_ylim(0, 1.4 * ymax)   # headroom: tallest bar reaches ~70% of the panel
     return axes
@@ -237,7 +272,7 @@ def stacked_hists(x, values, mtj_values, bins, fmt, xlabel):
 # initiate the figure
 fig = plt.figure(figsize=(fig_w, fig_h))
 
-INSET_BOUNDS = (-126.0, -123.5, 39.69, 41.21)      # lon_min, lon_max, lat_min, lat_max of the MTJ zoom (before aspect fit)
+INSET_BOUNDS = (-125.4, -123.1, 39.90, 41.00)      # lon_min, lon_max, lat_min, lat_max of the MTJ zoom (before aspect fit)
 LARGE_ERR_KM = 100                               # vertical line in (b)
 def in_mtj(r):                                   # events whose ANSS location is inside the MTJ zoom box
     return ((r.usgs_lon.astype(float).between(*INSET_BOUNDS[:2])) & (r.usgs_lat.astype(float).between(*INSET_BOUNDS[2:])))
@@ -325,7 +360,7 @@ ax_map.yaxis.set_major_formatter(LatitudeFormatter(number_format='.1f'))
 ax_map.text(0.01, 0.98, '(a)', transform=ax_map.transAxes, ha='left', va='top', fontsize=13, fontweight='bold')
 ax_map.legend(loc='lower left', fontsize=9, framealpha=0.9)
 
-out_stem = Path(__file__).resolve().parent / 'figures' / f'{SEQUENCE}_location_hist_{N_TRIGS}_comp'
+out_stem = Path(__file__).resolve().parent / 'figures' / f'{SEQUENCE}_location_hist_{N_TRIGS}_comp{FIG_TAG}'
 fig.savefig(out_stem.with_suffix('.png'), dpi=300, bbox_inches='tight')
 fig.savefig(out_stem.with_suffix('.pdf'), bbox_inches='tight')
 print('Saved', out_stem, f'(figure {fig_w:.1f} x {fig_h:.1f} in, map {map_w:.1f} x {map_h:.1f} in)')

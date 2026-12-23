@@ -193,3 +193,100 @@ def status_table(log_dir, ref, n_stations=None, **match_kw):
     """
     return pd.DataFrame([dict(anss_id=r.anss_id, **summarize(Path(log_dir) / f'{r.anss_id}.log', r.time, r.lat, r.lon,
                                                               n_stations, **match_kw)) for r in ref.itertuples()])
+
+
+# ======================================================================================================================
+# EPIC replay rules (added 2026-12-16; used by log_scripts/rerun_ETAS_from_logs_station_masking.py and log_scripts/nS_test.py)
+#
+# Where bEPIC's replay of a logged EPIC event differed from EPIC's own solution, and what the replay now does about it
+# (evidence and numbers: log_scripts/test_scripts/grid_reproduction_2026-12/README.md).  Rules 4 and 5 are part of the replay loop;
+# rules 6, 7 and 8 are switchable in the scripts (the RULES set) and implemented here / at the call site:
+#
+#   4  One search per L:E: line.  EPIC searches once per ADDED TRIGGER (one L:E: line each) and re-centres its grid after every search; the logged
+#      `ver` is coarser (31-37 % of versions hold 2+ L:E: lines).  Search k uses the first nT triggers (`order`) of its version's E:I:T: block.
+#   5  Trigger cap.  max_trigs = 10 counts TRIGGERS (EPIC's own limit, MaxStaRelocate = 10, counts stations).  An event stops at the first
+#      search that uses 10 triggers; later versions are not used in the analysis and are not run.
+#   6  Build-stage start ('build').  L:E: field s = 1 or 2 is an event-BUILD search and does not always start at the previous solution
+#      (24 % of s = 1 searches after the first do not); its logged lat0/lon0 is used as the start.  s = 3 (normal relocation) starts at the
+#      previous bEPIC solution (EPIC does so 100 %).
+#   7  Station clusters ('cluster', cluster_rule below).  EPIC counts a cluster of nearby stations as ONE station.
+#   8  tterr = -999 ('tterr999', dropped_triggers / drop_tterr999 below).  EPIC does not treat the newest trigger of such a search like the others.
+#
+# Not explained / not handled: what EPIC does with the -999 trigger exactly (dropping it gets bEPIC within 1 km of EPIC in 10 of 22 searches and onto EPIC's node
+# in 5); three California events (ci39936280, ci39919656, ci39919336) where EPIC treats CI.RXH + NP.5062 as a pair although E:C: lists them unclustered.
+# ======================================================================================================================
+
+def read_le(path):
+    """
+    L:E: lines of a log (EPIC's location searches, one per added trigger), including those of proto events (negative eventid).
+    Columns: eventid, ver, s, lat0, lon0, nT, nS.  `s` = where in EPIC the location was called (inferred, not documented): 1 or 2 = event build
+    (2 only as an event's first search), 3 = normal relocation.  lat0/lon0 = the start of the search (4 decimals), nT = triggers used,
+    nS = stations.  The logged result (lat/lon, avefit, rmsfit, ...) is not returned: the replay recomputes it.
+    """
+    rows = []
+    for f in _lines(path, '| INFO | L:E:'):
+        if len(f) >= 16 and f[0].lstrip('-').isdigit():
+            rows.append((int(f[0]), int(f[1]), int(f[2]), float(f[3]), float(f[4]), int(f[14]), int(f[15])))
+    return pd.DataFrame(rows, columns=['eventid', 'ver', 's', 'lat0', 'lon0', 'nT', 'nS'])
+
+
+def cluster_labels(path):
+    """
+    {(net, sta): 'ClusterN' or '-'} from the log's own E:C: lines (column `cluster`).  Labels differ between logs for 13 stations, so always read
+    them from the log being replayed.  Clusters seen: Cluster1 = Mammoth (MLAC, MCB, MCO, MDH, MLI, MDY, MMLB, MQ1P, MINS ...), Cluster2 = BK.*,
+    Cluster8 = CI.RXH + NP.5062.
+    """
+    lab = {}
+    for f in _lines(path, '| INFO | E:C:'):
+        if len(f) >= 15 and f[0].lstrip('-').isdigit() and int(f[0]) > 0:        # f = eventid ver sta net lat lon cluster ...
+            lab[(f[3], f[2])] = f[6]
+    return lab
+
+
+def cluster_rule(g, lab, s):
+    """
+    Rule 7: the triggers EPIC hands to its location for the trigger set `g` (columns net, sta, t; one row per trigger) when stations in a cluster count once.
+    `lab` = cluster_labels(log), `s` = the L:E: field s of the search (2 = an event's first search).
+        n_eff = distinct stations outside any cluster + distinct clusters      (reproduces the E:S: sta_trig_cnt column)
+        n_eff == 1  -> only the LAST-triggered station: the event is put on it (bEPIC's 1-station location)       29 of 29 searches (4 Mammoth events)
+        n_eff == 2  -> only the FIRST TWO stations in trigger-time order (clusters ignored): bEPIC's 2:1 point toward the first   53 of 53
+                       exception: s == 2 and the first station is in a cluster -> normal grid search (14 searches vs 2 for the 2:1 point; empirical)
+        n_eff >= 3  -> unchanged: grid search with ALL triggers, cluster members included
+    Empirical: from EPIC's logged starts it reproduces 705 of 705 searches that have 2+ clustered stations (88 % before).  Every trigger of a kept station is kept
+    (HH and HN).  Returns g itself when the rule does not apply.
+    """
+    st = g.groupby(['net', 'sta']).agg(t0=('t', 'min')).reset_index().sort_values('t0').reset_index(drop=True)
+    clu = [lab.get((a, b), '-') for a, b in zip(st.net, st.sta)]
+    n_eff = len({c for c in clu if c != '-'}) + sum(c == '-' for c in clu)
+    use = lambda idx: g[[(a, b) in {(st.net[i], st.sta[i]) for i in idx} for a, b in zip(g.net, g.sta)]]
+    if n_eff == 1 and len(st) > 1:
+        return use([len(st) - 1])
+    if n_eff == 2 and len(st) > 2 and not (s == 2 and clu[0] != '-'):
+        return use([0, 1])
+    return g
+
+
+def dropped_triggers(path):
+    """
+    Rule 8: {(eventid, ver, nT): {(net, sta, chan), ...}} for the searches whose L:T: block (EPIC's per-trigger record of the search that follows each L:E:
+    line with the same eventid, ver and nT) has tterr = -999.0000 on a trigger.  Normal rows have used = 1 and tterr = 0.0000; in these searches the whole block shows
+    used = 0, dist = 0.0, tt = 0.00 and one trigger has tterr = -999.  That trigger is always the NEWEST trigger of the search (last in E:I:T: `order`).
+    The meaning of the -999 is unknown (names of the L:T: columns: python-scripts-selected/EPIC_parse_tools.py; no definitions).  Ridgecrest: 27 such blocks, California 7,
+    MTJ none; bEPIC mismatched EPIC in 28 of the 29 that are in the replay (searches without it match > 98 %).  `chan` = last three characters (e.g. HNZ).
+    """
+    bad = {}
+    for f in _lines(path, '| INFO | L:T:'):
+        if f and f[0].lstrip('-').isdigit():
+            if len(f) == 13:                                    # blank location code
+                f.insert(7, '--')
+            if len(f) >= 14 and float(f[13]) < -900:            # f = eventid ver nT idx sta chan net loc lat lon used dist tt tterr
+                bad.setdefault((int(f[0]), int(f[1]), int(f[2])), set()).add((f[6], f[4], f[5][-3:]))
+    return bad
+
+
+def drop_tterr999(g, bad):
+    """Rule 8: `g` without the triggers in `bad` (a set of (net, sta, chan) from dropped_triggers, or None).  Never returns an empty set."""
+    if not bad:
+        return g
+    keep = [(n, s, c[-3:]) not in bad for n, s, c in zip(g.net, g.sta, g.chan)]
+    return g[keep] if any(keep) else g

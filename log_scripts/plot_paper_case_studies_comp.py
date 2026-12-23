@@ -132,6 +132,11 @@ def stacked_hists(x, values, bins, fmt, xlabel, tag):
 x_b = MARGIN_L + map_w + GAP
 axes_b = stacked_hists(x_b, {w: r.loc_err_km.astype(float).values for w, r in results.items()}, np.logspace(-1, 3, 20),
                        lambda m: f'{m:.1f} km', 'Location error (km)', '(b)')
+LARGE_ERR_KM = 100                               # vertical line in (b), as in the California figure
+for ax in axes_b:
+    ax.axvline(LARGE_ERR_KM, color='k', ls='-', lw=0.9, alpha=0.6)
+axes_b[0].annotate('large error', xy=(LARGE_ERR_KM, 0.96), xycoords=('data', 'axes fraction'), xytext=(3, 0),
+                   textcoords='offset points', ha='left', va='top', fontsize=9, alpha=0.8, rotation=90)
 axes_b[-1].set_xscale('log')
 axes_b[-1].xaxis.set_major_formatter(FuncFormatter(lambda x, _: f'{x:g}'))
 
